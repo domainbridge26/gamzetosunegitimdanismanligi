@@ -9,6 +9,7 @@ import {
   doc, 
   query, 
   orderBy,
+  limit,
   writeBatch,
   getDoc,
   setDoc,
@@ -43,6 +44,40 @@ const firebaseConfig = {
 // Initialize Firebase
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 export const db = getFirestore(app, "ai-studio-gamzetosuneitimd-ec7309c5-c6da-400a-9022-5be8f3874638");
+
+// Safe localStorage helpers — storage errors (e.g. QuotaExceededError on mobile/iPad Safari)
+// must NEVER abort or discard successful Firestore reads/writes.
+function safeStorageGetJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed as T;
+  } catch (err) {
+    console.warn(`Safe storage read failed for "${key}":`, err);
+    return fallback;
+  }
+}
+
+function safeStorageSetJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    console.warn(`Safe storage write skipped for "${key}" (likely quota limit):`, err);
+  }
+}
+
+function safeStorageRemove(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch (err) {
+    console.warn(`Safe storage remove skipped for "${key}":`, err);
+  }
+}
+
+function normalizeUsername(username?: string): string {
+  return (username || '').trim().toLowerCase();
+}
 
 // ==========================================
 // INQUIRIES (Contact Submissions) SERVICES
@@ -114,8 +149,7 @@ export async function dbGetInquiries(): Promise<ContactSubmission[]> {
   } catch (error) {
     console.error('Failed to fetch inquiries from Firestore, falling back to localStorage:', error);
     isLoadedFromCloud = false;
-    const raw = localStorage.getItem('gamze_inquiries');
-    return raw ? JSON.parse(raw) : [];
+    return safeStorageGetJson<ContactSubmission[]>('gamze_inquiries', []);
   }
 }
 
@@ -308,7 +342,7 @@ export async function dbClearAllInquiries(): Promise<void> {
   } catch (error) {
     console.error('Failed to clear inquiries in Firestore:', error);
   }
-  localStorage.removeItem('gamze_inquiries');
+  safeStorageRemove('gamze_inquiries');
 }
 
 // ==========================================
@@ -842,16 +876,15 @@ export async function dbGetSpeedReadingStudents(): Promise<StudentAccount[]> {
         batch.set(docRef, st);
       });
       await batch.commit();
-      localStorage.setItem('gamze_speed_reading_students', JSON.stringify(DEFAULT_SPEED_READING_STUDENTS));
+      safeStorageSetJson('gamze_speed_reading_students', DEFAULT_SPEED_READING_STUDENTS);
       return DEFAULT_SPEED_READING_STUDENTS;
     }
 
-    localStorage.setItem('gamze_speed_reading_students', JSON.stringify(result));
+    safeStorageSetJson('gamze_speed_reading_students', result);
     return result;
   } catch (error) {
     console.error('Failed to fetch speed reading students from Firestore:', error);
-    const raw = localStorage.getItem('gamze_speed_reading_students');
-    return raw ? JSON.parse(raw) : DEFAULT_SPEED_READING_STUDENTS;
+    return safeStorageGetJson<StudentAccount[]>('gamze_speed_reading_students', DEFAULT_SPEED_READING_STUDENTS);
   }
 }
 
@@ -867,20 +900,15 @@ export async function dbAddSpeedReadingStudent(student: Omit<StudentAccount, 'id
   try {
     const docRef = await addDoc(collection(db, 'speed_reading_students'), newStudentData);
     const created: StudentAccount = { ...newStudentData, id: docRef.id };
-    
-    const raw = localStorage.getItem('gamze_speed_reading_students');
-    const local: StudentAccount[] = raw ? JSON.parse(raw) : DEFAULT_SPEED_READING_STUDENTS;
-    local.push(created);
-    localStorage.setItem('gamze_speed_reading_students', JSON.stringify(local));
+    const local = safeStorageGetJson<StudentAccount[]>('gamze_speed_reading_students', DEFAULT_SPEED_READING_STUDENTS);
+    safeStorageSetJson('gamze_speed_reading_students', [...local, created]);
     return created;
   } catch (error) {
     console.error('Failed to add speed reading student to Firestore:', error);
     const id = 'sr-' + Math.random().toString(36).substring(2, 8);
     const created: StudentAccount = { ...newStudentData, id };
-    const raw = localStorage.getItem('gamze_speed_reading_students');
-    const local: StudentAccount[] = raw ? JSON.parse(raw) : DEFAULT_SPEED_READING_STUDENTS;
-    local.push(created);
-    localStorage.setItem('gamze_speed_reading_students', JSON.stringify(local));
+    const local = safeStorageGetJson<StudentAccount[]>('gamze_speed_reading_students', DEFAULT_SPEED_READING_STUDENTS);
+    safeStorageSetJson('gamze_speed_reading_students', [...local, created]);
     return created;
   }
 }
@@ -961,16 +989,15 @@ export async function dbGetCoachingStudents(): Promise<StudentAccount[]> {
         batch.set(docRef, st);
       });
       await batch.commit();
-      localStorage.setItem('gamze_coaching_students', JSON.stringify(DEFAULT_COACHING_STUDENTS));
+      safeStorageSetJson('gamze_coaching_students', DEFAULT_COACHING_STUDENTS);
       return DEFAULT_COACHING_STUDENTS;
     }
 
-    localStorage.setItem('gamze_coaching_students', JSON.stringify(result));
+    safeStorageSetJson('gamze_coaching_students', result);
     return result;
   } catch (error) {
     console.error('Failed to fetch coaching students from Firestore:', error);
-    const raw = localStorage.getItem('gamze_coaching_students');
-    return raw ? JSON.parse(raw) : DEFAULT_COACHING_STUDENTS;
+    return safeStorageGetJson<StudentAccount[]>('gamze_coaching_students', DEFAULT_COACHING_STUDENTS);
   }
 }
 
@@ -982,20 +1009,15 @@ export async function dbAddCoachingStudent(student: Omit<StudentAccount, 'id'>):
   try {
     const docRef = await addDoc(collection(db, 'coaching_students'), newStudentData);
     const created: StudentAccount = { ...newStudentData, id: docRef.id };
-    
-    const raw = localStorage.getItem('gamze_coaching_students');
-    const local: StudentAccount[] = raw ? JSON.parse(raw) : DEFAULT_COACHING_STUDENTS;
-    local.push(created);
-    localStorage.setItem('gamze_coaching_students', JSON.stringify(local));
+    const local = safeStorageGetJson<StudentAccount[]>('gamze_coaching_students', DEFAULT_COACHING_STUDENTS);
+    safeStorageSetJson('gamze_coaching_students', [...local, created]);
     return created;
   } catch (error) {
     console.error('Failed to add coaching student to Firestore:', error);
     const id = 'coach-st-' + Math.random().toString(36).substring(2, 8);
     const created: StudentAccount = { ...newStudentData, id };
-    const raw = localStorage.getItem('gamze_coaching_students');
-    const local: StudentAccount[] = raw ? JSON.parse(raw) : DEFAULT_COACHING_STUDENTS;
-    local.push(created);
-    localStorage.setItem('gamze_coaching_students', JSON.stringify(local));
+    const local = safeStorageGetJson<StudentAccount[]>('gamze_coaching_students', DEFAULT_COACHING_STUDENTS);
+    safeStorageSetJson('gamze_coaching_students', [...local, created]);
     return created;
   }
 }
@@ -1076,14 +1098,17 @@ export async function dbGetStudentLogs(targetUsername?: string): Promise<Student
         batch.set(docRef, log);
       });
       await batch.commit();
-      localStorage.setItem('gamze_student_logs', JSON.stringify(DEFAULT_STUDENT_LOGS));
+      safeStorageSetJson('gamze_student_logs', DEFAULT_STUDENT_LOGS);
       result = DEFAULT_STUDENT_LOGS;
     } else {
-      localStorage.setItem('gamze_student_logs', JSON.stringify(result));
+      // Cache only the most recent 100 entries to stay well under mobile/iPad Safari quota
+      const sortedForCache = [...result].sort((a, b) => parseTurkishDateTime(b.date) - parseTurkishDateTime(a.date));
+      safeStorageSetJson('gamze_student_logs', sortedForCache.slice(0, 100));
     }
 
     if (targetUsername) {
-      result = result.filter(log => log.studentUsername.toLowerCase() === targetUsername.toLowerCase());
+      const targetKey = normalizeUsername(targetUsername);
+      result = result.filter(log => normalizeUsername(log.studentUsername) === targetKey);
     }
 
     // Sort descending by date (newest first)
@@ -1096,10 +1121,10 @@ export async function dbGetStudentLogs(targetUsername?: string): Promise<Student
     return result;
   } catch (error) {
     console.error('Failed to fetch student logs from Firestore, using local storage:', error);
-    const raw = localStorage.getItem('gamze_student_logs');
-    let local: StudentExerciseLog[] = raw ? JSON.parse(raw) : DEFAULT_STUDENT_LOGS;
+    let local = safeStorageGetJson<StudentExerciseLog[]>('gamze_student_logs', DEFAULT_STUDENT_LOGS);
     if (targetUsername) {
-      local = local.filter(log => log.studentUsername.toLowerCase() === targetUsername.toLowerCase());
+      const targetKey = normalizeUsername(targetUsername);
+      local = local.filter(log => normalizeUsername(log.studentUsername) === targetKey);
     }
     local.sort((a, b) => {
       const timeA = parseTurkishDateTime(a.date);
@@ -1118,24 +1143,15 @@ export async function dbAddStudentLog(logData: Omit<StudentExerciseLog, 'id'>): 
   try {
     const docRef = await addDoc(collection(db, 'student_logs'), fullLog);
     const created: StudentExerciseLog = { ...fullLog, id: docRef.id };
-    
-    // Update local cache
-    try {
-      const raw = localStorage.getItem('gamze_student_logs');
-      const local: StudentExerciseLog[] = raw ? JSON.parse(raw) : DEFAULT_STUDENT_LOGS;
-      local.unshift(created);
-      localStorage.setItem('gamze_student_logs', JSON.stringify(local));
-    } catch(e) {}
-
+    const local = safeStorageGetJson<StudentExerciseLog[]>('gamze_student_logs', DEFAULT_STUDENT_LOGS);
+    safeStorageSetJson('gamze_student_logs', [created, ...local].slice(0, 100));
     return created;
   } catch (error) {
     console.error('Failed to add student log to Firestore, saving to local storage:', error);
     const id = 'log-' + Math.random().toString(36).substring(2, 8);
     const created: StudentExerciseLog = { ...fullLog, id };
-    const raw = localStorage.getItem('gamze_student_logs');
-    const local: StudentExerciseLog[] = raw ? JSON.parse(raw) : DEFAULT_STUDENT_LOGS;
-    local.unshift(created);
-    localStorage.setItem('gamze_student_logs', JSON.stringify(local));
+    const local = safeStorageGetJson<StudentExerciseLog[]>('gamze_student_logs', DEFAULT_STUDENT_LOGS);
+    safeStorageSetJson('gamze_student_logs', [created, ...local].slice(0, 100));
     return created;
   }
 }
@@ -1211,46 +1227,87 @@ export async function dbClearStudentLogs(studentUsername: string): Promise<void>
 // COACHING DAILY STUDY LOGS SERVICES
 // ==========================================
 
+function mapDocToDailyStudyLog(docId: string, data: Record<string, any>): DailyStudyLog {
+  return {
+    id: docId,
+    studentUsername: data.studentUsername || '',
+    studentFullName: data.studentFullName || '',
+    studentClass: data.studentClass || 'LGS',
+    date: data.date || new Date().toLocaleDateString('tr-TR'),
+    subject: data.subject || '',
+    topic: data.topic || '',
+    solvedQuestions: Number(data.solvedQuestions || 0),
+    correctCount: data.correctCount !== undefined ? Number(data.correctCount) : undefined,
+    wrongCount: data.wrongCount !== undefined ? Number(data.wrongCount) : undefined,
+    emptyCount: data.emptyCount !== undefined ? Number(data.emptyCount) : undefined,
+    studyDurationMinutes: Number(data.studyDurationMinutes || 0),
+    notes: data.notes || '',
+    createdAt: data.createdAt || new Date().toISOString()
+  };
+}
+
 export async function dbGetDailyStudyLogs(targetUsername?: string): Promise<DailyStudyLog[]> {
   try {
     const querySnapshot = await getDocs(collection(db, 'coaching_daily_logs'));
     let result: DailyStudyLog[] = [];
     querySnapshot.forEach((docSnap) => {
-      const data = docSnap.data();
-      result.push({
-        id: docSnap.id,
-        studentUsername: data.studentUsername || '',
-        studentFullName: data.studentFullName || '',
-        studentClass: data.studentClass || 'LGS',
-        date: data.date || new Date().toLocaleDateString('tr-TR'),
-        subject: data.subject || '',
-        topic: data.topic || '',
-        solvedQuestions: Number(data.solvedQuestions || 0),
-        correctCount: data.correctCount !== undefined ? Number(data.correctCount) : undefined,
-        wrongCount: data.wrongCount !== undefined ? Number(data.wrongCount) : undefined,
-        emptyCount: data.emptyCount !== undefined ? Number(data.emptyCount) : undefined,
-        studyDurationMinutes: Number(data.studyDurationMinutes || 0),
-        notes: data.notes || '',
-        createdAt: data.createdAt || new Date().toISOString()
-      });
+      result.push(mapDocToDailyStudyLog(docSnap.id, docSnap.data()));
     });
 
-    if (targetUsername) {
-      result = result.filter(log => log.studentUsername.toLowerCase() === targetUsername.toLowerCase());
+    // Sort newest first by createdAt
+    result.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+    // Cache only the latest 100 entries in localStorage and NEVER let quota errors discard Firestore data
+    if (!targetUsername) {
+      safeStorageSetJson('gamze_daily_logs', result.slice(0, 100));
     }
 
-    result.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    localStorage.setItem('gamze_daily_logs', JSON.stringify(result));
+    if (targetUsername) {
+      const targetKey = normalizeUsername(targetUsername);
+      result = result.filter(log => normalizeUsername(log.studentUsername) === targetKey);
+    }
+
     return result;
   } catch (error) {
     console.error('Failed to fetch daily study logs from Firestore, falling back to local storage:', error);
-    const raw = localStorage.getItem('gamze_daily_logs');
-    let local: DailyStudyLog[] = raw ? JSON.parse(raw) : [];
+    let local = safeStorageGetJson<DailyStudyLog[]>('gamze_daily_logs', []);
+    if (!Array.isArray(local)) local = [];
     if (targetUsername) {
-      local = local.filter(log => log.studentUsername.toLowerCase() === targetUsername.toLowerCase());
+      const targetKey = normalizeUsername(targetUsername);
+      local = local.filter(log => normalizeUsername(log.studentUsername) === targetKey);
     }
     return local;
   }
+}
+
+/**
+ * Quota-friendly real-time listener for the most recent daily study logs.
+ * Emits only the newest N documents so newly entered student logs appear live
+ * on Coach/Parent mobile & iPad screens without re-reading the entire collection.
+ */
+export function dbSubscribeToRecentDailyStudyLogs(
+  limitCount: number,
+  callback: (recentLogs: DailyStudyLog[]) => void
+): () => void {
+  const q = query(
+    collection(db, 'coaching_daily_logs'),
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const recent: DailyStudyLog[] = [];
+      snapshot.forEach((docSnap) => {
+        recent.push(mapDocToDailyStudyLog(docSnap.id, docSnap.data()));
+      });
+      callback(recent);
+    },
+    (error) => {
+      console.error('Live subscription error for recent daily study logs:', error);
+    }
+  );
 }
 
 export async function dbAddDailyStudyLog(logData: Omit<DailyStudyLog, 'id'>): Promise<DailyStudyLog> {
@@ -1262,23 +1319,17 @@ export async function dbAddDailyStudyLog(logData: Omit<DailyStudyLog, 'id'>): Pr
     const docRef = await addDoc(collection(db, 'coaching_daily_logs'), fullLog);
     const created: DailyStudyLog = { ...fullLog, id: docRef.id };
 
-    try {
-      const raw = localStorage.getItem('gamze_daily_logs');
-      const local: DailyStudyLog[] = raw ? JSON.parse(raw) : [];
-      local.unshift(created);
-      localStorage.setItem('gamze_daily_logs', JSON.stringify(local));
-    } catch(e) {}
+    const local = safeStorageGetJson<DailyStudyLog[]>('gamze_daily_logs', []);
+    safeStorageSetJson('gamze_daily_logs', [created, ...(Array.isArray(local) ? local : [])].slice(0, 100));
 
     return created;
   } catch (error) {
     console.error('Failed to add daily study log to Firestore:', error);
     const id = 'dlog-' + Math.random().toString(36).substring(2, 8);
     const created: DailyStudyLog = { ...fullLog, id };
-    const raw = localStorage.getItem('gamze_daily_logs');
-    const local: DailyStudyLog[] = raw ? JSON.parse(raw) : [];
-    local.unshift(created);
-    localStorage.setItem('gamze_daily_logs', JSON.stringify(local));
-    return created;
+    const local = safeStorageGetJson<DailyStudyLog[]>('gamze_daily_logs', []);
+    safeStorageSetJson('gamze_daily_logs', [created, ...(Array.isArray(local) ? local : [])].slice(0, 100));
+    throw new Error('Çalışma kaydı bulut sunucusuna kaydedilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyiniz.');
   }
 }
 
@@ -1290,14 +1341,10 @@ export async function dbUpdateDailyStudyLog(id: string, updates: Partial<DailySt
     console.error(`Failed to update daily study log ${id} in Firestore:`, error);
   }
 
-  try {
-    const raw = localStorage.getItem('gamze_daily_logs');
-    if (raw) {
-      const local: DailyStudyLog[] = JSON.parse(raw);
-      const updated = local.map(item => item.id === id ? { ...item, ...updates } : item);
-      localStorage.setItem('gamze_daily_logs', JSON.stringify(updated));
-    }
-  } catch (e) {}
+  const local = safeStorageGetJson<DailyStudyLog[]>('gamze_daily_logs', []);
+  if (Array.isArray(local) && local.length > 0) {
+    safeStorageSetJson('gamze_daily_logs', local.map(item => item.id === id ? { ...item, ...updates } : item));
+  }
 }
 
 export async function dbDeleteDailyStudyLog(id: string): Promise<void> {
@@ -1308,14 +1355,10 @@ export async function dbDeleteDailyStudyLog(id: string): Promise<void> {
     console.error(`Failed to delete daily study log ${id} in Firestore:`, error);
   }
 
-  try {
-    const raw = localStorage.getItem('gamze_daily_logs');
-    if (raw) {
-      const local: DailyStudyLog[] = JSON.parse(raw);
-      const updated = local.filter(item => item.id !== id);
-      localStorage.setItem('gamze_daily_logs', JSON.stringify(updated));
-    }
-  } catch (e) {}
+  const local = safeStorageGetJson<DailyStudyLog[]>('gamze_daily_logs', []);
+  if (Array.isArray(local) && local.length > 0) {
+    safeStorageSetJson('gamze_daily_logs', local.filter(item => item.id !== id));
+  }
 }
 
 // ==========================================
@@ -1350,14 +1393,21 @@ export async function dbGetMockExamLogs(targetUsername?: string): Promise<MockEx
     }
 
     result.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    localStorage.setItem('gamze_mock_exams', JSON.stringify(result));
+    if (!targetUsername) {
+      safeStorageSetJson('gamze_mock_exams', result.slice(0, 100));
+    }
+    if (targetUsername) {
+      const targetKey = normalizeUsername(targetUsername);
+      result = result.filter(log => normalizeUsername(log.studentUsername) === targetKey);
+    }
     return result;
   } catch (error) {
     console.error('Failed to fetch mock exam logs from Firestore:', error);
-    const raw = localStorage.getItem('gamze_mock_exams');
-    let local: MockExamLog[] = raw ? JSON.parse(raw) : [];
+    let local = safeStorageGetJson<MockExamLog[]>('gamze_mock_exams', []);
+    if (!Array.isArray(local)) local = [];
     if (targetUsername) {
-      local = local.filter(log => log.studentUsername.toLowerCase() === targetUsername.toLowerCase());
+      const targetKey = normalizeUsername(targetUsername);
+      local = local.filter(log => normalizeUsername(log.studentUsername) === targetKey);
     }
     return local;
   }
@@ -1371,24 +1421,16 @@ export async function dbAddMockExamLog(logData: Omit<MockExamLog, 'id'>): Promis
   try {
     const docRef = await addDoc(collection(db, 'coaching_mock_exams'), fullLog);
     const created: MockExamLog = { ...fullLog, id: docRef.id };
-
-    try {
-      const raw = localStorage.getItem('gamze_mock_exams');
-      const local: MockExamLog[] = raw ? JSON.parse(raw) : [];
-      local.unshift(created);
-      localStorage.setItem('gamze_mock_exams', JSON.stringify(local));
-    } catch(e) {}
-
+    const local = safeStorageGetJson<MockExamLog[]>('gamze_mock_exams', []);
+    safeStorageSetJson('gamze_mock_exams', [created, ...(Array.isArray(local) ? local : [])].slice(0, 100));
     return created;
   } catch (error) {
     console.error('Failed to add mock exam log to Firestore:', error);
     const id = 'mock-' + Math.random().toString(36).substring(2, 8);
     const created: MockExamLog = { ...fullLog, id };
-    const raw = localStorage.getItem('gamze_mock_exams');
-    const local: MockExamLog[] = raw ? JSON.parse(raw) : [];
-    local.unshift(created);
-    localStorage.setItem('gamze_mock_exams', JSON.stringify(local));
-    return created;
+    const local = safeStorageGetJson<MockExamLog[]>('gamze_mock_exams', []);
+    safeStorageSetJson('gamze_mock_exams', [created, ...(Array.isArray(local) ? local : [])].slice(0, 100));
+    throw new Error('Deneme sınavı sonucu bulut sunucusuna kaydedilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyiniz.');
   }
 }
 
@@ -1434,7 +1476,7 @@ export async function dbDeleteMockExamLog(id: string): Promise<void> {
 
 export async function dbGetCurriculumProgress(studentUsername: string): Promise<string[]> {
   try {
-    const ref = doc(db, 'coaching_curriculum', studentUsername.toLowerCase());
+    const ref = doc(db, 'coaching_curriculum', normalizeUsername(studentUsername));
     const docSnap = await getDoc(ref);
     if (docSnap.exists()) {
       return docSnap.data().completedTopics || [];
@@ -1442,13 +1484,12 @@ export async function dbGetCurriculumProgress(studentUsername: string): Promise<
     return [];
   } catch (error) {
     console.error('Failed to fetch curriculum progress from Firestore:', error);
-    const raw = localStorage.getItem(`gamze_curriculum_${studentUsername.toLowerCase()}`);
-    return raw ? JSON.parse(raw) : [];
+    return safeStorageGetJson<string[]>(`gamze_curriculum_${normalizeUsername(studentUsername)}`, []);
   }
 }
 
 export async function dbSaveCurriculumProgress(studentUsername: string, completedTopics: string[]): Promise<void> {
-  const usernameKey = studentUsername.toLowerCase();
+  const usernameKey = normalizeUsername(studentUsername);
   try {
     const ref = doc(db, 'coaching_curriculum', usernameKey);
     await setDoc(ref, {
@@ -1459,7 +1500,7 @@ export async function dbSaveCurriculumProgress(studentUsername: string, complete
   } catch (error) {
     console.error('Failed to save curriculum progress in Firestore:', error);
   }
-  localStorage.setItem(`gamze_curriculum_${usernameKey}`, JSON.stringify(completedTopics));
+  safeStorageSetJson(`gamze_curriculum_${usernameKey}`, completedTopics);
 }
 
 // ==========================================
@@ -1589,11 +1630,17 @@ export async function dbSaveStudentProgram(
   }
 
   try {
-    localStorage.setItem(`gamze_student_schedule_${usernameKey}`, JSON.stringify({
-      ...newOrUpdatedProgram,
-      allPrograms: updatedProgramsList
+    // Strip heavy base64 PDF payloads only for localStorage caching (Firestore retains full PDF)
+    const lightweightList = updatedProgramsList.map(p => ({
+      ...p,
+      uploadedPdf: p.uploadedPdf ? { ...p.uploadedPdf, dataUrl: '' } : p.uploadedPdf
     }));
-    localStorage.setItem(`gamze_student_programs_${usernameKey}`, JSON.stringify(updatedProgramsList));
+    safeStorageSetJson(`gamze_student_schedule_${usernameKey}`, {
+      ...newOrUpdatedProgram,
+      uploadedPdf: newOrUpdatedProgram.uploadedPdf ? { ...newOrUpdatedProgram.uploadedPdf, dataUrl: '' } : newOrUpdatedProgram.uploadedPdf,
+      allPrograms: lightweightList
+    });
+    safeStorageSetJson(`gamze_student_programs_${usernameKey}`, lightweightList);
     window.dispatchEvent(new CustomEvent('gamze-schedule-updated', { detail: { studentUsername: usernameKey, programId: progId } }));
   } catch (e) {}
 
@@ -1621,8 +1668,16 @@ export async function dbSetActiveProgram(studentUsername: string, programId: str
   }
 
   try {
-    localStorage.setItem(`gamze_student_schedule_${usernameKey}`, JSON.stringify(activeRecord));
-    localStorage.setItem(`gamze_student_programs_${usernameKey}`, JSON.stringify(updatedProgramsList));
+    const lightweightList = updatedProgramsList.map(p => ({
+      ...p,
+      uploadedPdf: p.uploadedPdf ? { ...p.uploadedPdf, dataUrl: '' } : p.uploadedPdf
+    }));
+    safeStorageSetJson(`gamze_student_schedule_${usernameKey}`, {
+      ...activeRecord,
+      uploadedPdf: activeRecord.uploadedPdf ? { ...activeRecord.uploadedPdf, dataUrl: '' } : activeRecord.uploadedPdf,
+      allPrograms: lightweightList
+    });
+    safeStorageSetJson(`gamze_student_programs_${usernameKey}`, lightweightList);
     window.dispatchEvent(new CustomEvent('gamze-schedule-updated', { detail: { studentUsername: usernameKey, programId } }));
   } catch (e) {}
 
@@ -1674,8 +1729,16 @@ export async function dbUpdateScheduleItemStatus(
   }
 
   try {
-    localStorage.setItem(`gamze_student_schedule_${usernameKey}`, JSON.stringify(mainRecord));
-    localStorage.setItem(`gamze_student_programs_${usernameKey}`, JSON.stringify(updatedProgramsList));
+    const lightweightList = updatedProgramsList.map(p => ({
+      ...p,
+      uploadedPdf: p.uploadedPdf ? { ...p.uploadedPdf, dataUrl: '' } : p.uploadedPdf
+    }));
+    safeStorageSetJson(`gamze_student_schedule_${usernameKey}`, {
+      ...mainRecord,
+      uploadedPdf: mainRecord.uploadedPdf ? { ...mainRecord.uploadedPdf, dataUrl: '' } : mainRecord.uploadedPdf,
+      allPrograms: lightweightList
+    });
+    safeStorageSetJson(`gamze_student_programs_${usernameKey}`, lightweightList);
     window.dispatchEvent(new CustomEvent('gamze-schedule-updated', { detail: { studentUsername: usernameKey, programId: targetProgram.id } }));
   } catch (e) {}
 
@@ -1755,8 +1818,16 @@ export async function dbRemoveStudentUploadedPdf(studentUsername: string, progra
   }
 
   try {
-    localStorage.setItem(`gamze_student_schedule_${usernameKey}`, JSON.stringify(mainRecord));
-    localStorage.setItem(`gamze_student_programs_${usernameKey}`, JSON.stringify(updatedProgramsList));
+    const lightweightList = updatedProgramsList.map(p => ({
+      ...p,
+      uploadedPdf: p.uploadedPdf ? { ...p.uploadedPdf, dataUrl: '' } : p.uploadedPdf
+    }));
+    safeStorageSetJson(`gamze_student_schedule_${usernameKey}`, {
+      ...mainRecord,
+      uploadedPdf: mainRecord.uploadedPdf ? { ...mainRecord.uploadedPdf, dataUrl: '' } : mainRecord.uploadedPdf,
+      allPrograms: lightweightList
+    });
+    safeStorageSetJson(`gamze_student_programs_${usernameKey}`, lightweightList);
     window.dispatchEvent(new CustomEvent('gamze-schedule-updated', { detail: { studentUsername: usernameKey } }));
   } catch (e) {}
 
@@ -1789,11 +1860,19 @@ export async function dbDeleteStudentProgram(studentUsername: string, programId:
 
   try {
     if (mainRecord) {
-      localStorage.setItem(`gamze_student_schedule_${usernameKey}`, JSON.stringify(mainRecord));
-      localStorage.setItem(`gamze_student_programs_${usernameKey}`, JSON.stringify(remaining));
+      const lightweightRemaining = remaining.map(p => ({
+        ...p,
+        uploadedPdf: p.uploadedPdf ? { ...p.uploadedPdf, dataUrl: '' } : p.uploadedPdf
+      }));
+      safeStorageSetJson(`gamze_student_schedule_${usernameKey}`, {
+        ...mainRecord,
+        uploadedPdf: mainRecord.uploadedPdf ? { ...mainRecord.uploadedPdf, dataUrl: '' } : mainRecord.uploadedPdf,
+        allPrograms: lightweightRemaining
+      });
+      safeStorageSetJson(`gamze_student_programs_${usernameKey}`, lightweightRemaining);
     } else {
-      localStorage.removeItem(`gamze_student_schedule_${usernameKey}`);
-      localStorage.removeItem(`gamze_student_programs_${usernameKey}`);
+      safeStorageRemove(`gamze_student_schedule_${usernameKey}`);
+      safeStorageRemove(`gamze_student_programs_${usernameKey}`);
     }
     window.dispatchEvent(new CustomEvent('gamze-schedule-updated', { detail: { studentUsername: usernameKey } }));
   } catch (e) {}
@@ -1903,43 +1982,37 @@ export async function dbGetCoachingParents(): Promise<ParentAccount[]> {
         batch.set(docRef, p);
       });
       await batch.commit();
-      localStorage.setItem('gamze_coaching_parents', JSON.stringify(DEFAULT_COACHING_PARENTS));
+      safeStorageSetJson('gamze_coaching_parents', DEFAULT_COACHING_PARENTS);
       return DEFAULT_COACHING_PARENTS;
     }
 
-    localStorage.setItem('gamze_coaching_parents', JSON.stringify(result));
+    safeStorageSetJson('gamze_coaching_parents', result);
     return result;
   } catch (error) {
     console.error('Failed to fetch coaching parents from Firestore, falling back to local storage:', error);
-    const raw = localStorage.getItem('gamze_coaching_parents');
-    return raw ? JSON.parse(raw) : DEFAULT_COACHING_PARENTS;
+    return safeStorageGetJson<ParentAccount[]>('gamze_coaching_parents', DEFAULT_COACHING_PARENTS);
   }
 }
 
 export async function dbAddCoachingParent(parent: Omit<ParentAccount, 'id'>): Promise<ParentAccount> {
   const newParentData = {
     ...parent,
-    username: parent.username.toLowerCase(),
-    linkedStudentUsername: parent.linkedStudentUsername.toLowerCase(),
+    username: normalizeUsername(parent.username),
+    linkedStudentUsername: normalizeUsername(parent.linkedStudentUsername),
     createdAt: parent.createdAt || new Date().toLocaleDateString('tr-TR')
   };
   try {
     const docRef = await addDoc(collection(db, 'coaching_parents'), newParentData);
     const created: ParentAccount = { ...newParentData, id: docRef.id };
-    
-    const raw = localStorage.getItem('gamze_coaching_parents');
-    const local: ParentAccount[] = raw ? JSON.parse(raw) : DEFAULT_COACHING_PARENTS;
-    local.push(created);
-    localStorage.setItem('gamze_coaching_parents', JSON.stringify(local));
+    const local = safeStorageGetJson<ParentAccount[]>('gamze_coaching_parents', DEFAULT_COACHING_PARENTS);
+    safeStorageSetJson('gamze_coaching_parents', [...local, created]);
     return created;
   } catch (error) {
     console.error('Failed to add coaching parent to Firestore:', error);
     const id = 'coach-parent-' + Math.random().toString(36).substring(2, 8);
     const created: ParentAccount = { ...newParentData, id };
-    const raw = localStorage.getItem('gamze_coaching_parents');
-    const local: ParentAccount[] = raw ? JSON.parse(raw) : DEFAULT_COACHING_PARENTS;
-    local.push(created);
-    localStorage.setItem('gamze_coaching_parents', JSON.stringify(local));
+    const local = safeStorageGetJson<ParentAccount[]>('gamze_coaching_parents', DEFAULT_COACHING_PARENTS);
+    safeStorageSetJson('gamze_coaching_parents', [...local, created]);
     return created;
   }
 }
@@ -2058,24 +2131,26 @@ export async function dbGetBookReadingLogs(targetUsername?: string): Promise<Boo
         batch.set(docRef, b);
       });
       await batch.commit();
-      localStorage.setItem('gamze_book_readings', JSON.stringify(DEFAULT_BOOK_READING_LOGS));
+      safeStorageSetJson('gamze_book_readings', DEFAULT_BOOK_READING_LOGS);
       result = DEFAULT_BOOK_READING_LOGS;
-    } else {
-      localStorage.setItem('gamze_book_readings', JSON.stringify(result));
+    } else if (!targetUsername) {
+      safeStorageSetJson('gamze_book_readings', result.slice(0, 100));
     }
 
     if (targetUsername) {
-      result = result.filter(r => r.studentUsername.toLowerCase() === targetUsername.toLowerCase());
+      const targetKey = normalizeUsername(targetUsername);
+      result = result.filter(r => normalizeUsername(r.studentUsername) === targetKey);
     }
 
     result.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     return result;
   } catch (error) {
     console.error('Failed to fetch book reading logs from Firestore, falling back to local storage:', error);
-    const raw = localStorage.getItem('gamze_book_readings');
-    let local: BookReadingLog[] = raw ? JSON.parse(raw) : DEFAULT_BOOK_READING_LOGS;
+    let local = safeStorageGetJson<BookReadingLog[]>('gamze_book_readings', DEFAULT_BOOK_READING_LOGS);
+    if (!Array.isArray(local)) local = DEFAULT_BOOK_READING_LOGS;
     if (targetUsername) {
-      local = local.filter(r => r.studentUsername.toLowerCase() === targetUsername.toLowerCase());
+      const targetKey = normalizeUsername(targetUsername);
+      local = local.filter(r => normalizeUsername(r.studentUsername) === targetKey);
     }
     return local;
   }
@@ -2089,24 +2164,16 @@ export async function dbAddBookReadingLog(logData: Omit<BookReadingLog, 'id'>): 
   try {
     const docRef = await addDoc(collection(db, 'coaching_book_readings'), fullLog);
     const created: BookReadingLog = { ...fullLog, id: docRef.id };
-
-    try {
-      const raw = localStorage.getItem('gamze_book_readings');
-      const local: BookReadingLog[] = raw ? JSON.parse(raw) : DEFAULT_BOOK_READING_LOGS;
-      local.unshift(created);
-      localStorage.setItem('gamze_book_readings', JSON.stringify(local));
-    } catch(e) {}
-
+    const local = safeStorageGetJson<BookReadingLog[]>('gamze_book_readings', DEFAULT_BOOK_READING_LOGS);
+    safeStorageSetJson('gamze_book_readings', [created, ...(Array.isArray(local) ? local : [])].slice(0, 100));
     return created;
   } catch (error) {
     console.error('Failed to add book reading log to Firestore:', error);
     const id = 'reading-' + Math.random().toString(36).substring(2, 8);
     const created: BookReadingLog = { ...fullLog, id };
-    const raw = localStorage.getItem('gamze_book_readings');
-    const local: BookReadingLog[] = raw ? JSON.parse(raw) : DEFAULT_BOOK_READING_LOGS;
-    local.unshift(created);
-    localStorage.setItem('gamze_book_readings', JSON.stringify(local));
-    return created;
+    const local = safeStorageGetJson<BookReadingLog[]>('gamze_book_readings', DEFAULT_BOOK_READING_LOGS);
+    safeStorageSetJson('gamze_book_readings', [created, ...(Array.isArray(local) ? local : [])].slice(0, 100));
+    throw new Error('Kitap okuma kaydı bulut sunucusuna kaydedilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyiniz.');
   }
 }
 

@@ -16,6 +16,7 @@ import {
   dbGetSpeedReadingStudents,
   dbGetStudentLogs, dbDeleteStudentLog,
   dbGetDailyStudyLogs, dbAddDailyStudyLog, dbUpdateDailyStudyLog, dbDeleteDailyStudyLog,
+  dbSubscribeToRecentDailyStudyLogs,
   dbGetMockExamLogs, dbAddMockExamLog, dbUpdateMockExamLog, dbDeleteMockExamLog,
   dbGetCurriculumProgress, dbSaveCurriculumProgress, dbAddStudentLog,
   dbGetStudentSchedule, dbMarkScheduleAsRead,
@@ -465,6 +466,11 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
   const [selectedStudentFilter, setSelectedStudentFilter] = useState<string>('all');
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dailyLogsSearch, setDailyLogsSearch] = useState('');
+  const [dailyLogsVisibleCount, setDailyLogsVisibleCount] = useState(50);
+  const [isRefreshingData, setIsRefreshingData] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
+  const [dataLoadError, setDataLoadError] = useState<string>('');
 
   // Form States - New Daily Study Entry
   const [dailyForm, setDailyForm] = useState({
@@ -479,6 +485,7 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
     notes: ''
   });
   const [dailySuccessMsg, setDailySuccessMsg] = useState('');
+  const [dailyErrorMsg, setDailyErrorMsg] = useState('');
 
   // Form States - New Mock Exam Entry
   const [mockForm, setMockForm] = useState<{
@@ -495,6 +502,7 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
     notes: ''
   });
   const [mockSuccessMsg, setMockSuccessMsg] = useState('');
+  const [mockErrorMsg, setMockErrorMsg] = useState('');
 
   // Form States - Student Account Management (Coach)
   const [newStudentUsername, setNewStudentUsername] = useState('');
@@ -503,28 +511,51 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
   const [newStudentClass, setNewStudentClass] = useState('8. Sınıf (LGS)');
   const [studentMgmtMsg, setStudentMgmtMsg] = useState('');
 
-  // Fetch initial data & load saved session
+  const normalizeUsername = (u?: string) => (u || '').trim().toLowerCase();
+
+  // Fetch all coaching collections independently so one failure NEVER blocks the others
   const loadAllData = async () => {
+    setIsRefreshingData(true);
+    setDataLoadError('');
     try {
-      const sts = await dbGetCoachingStudents();
-      setStudentsList(sts);
+      const [stsRes, prtsRes, logsRes, dLogsRes, mLogsRes, bLogsRes] = await Promise.allSettled([
+        dbGetCoachingStudents(),
+        dbGetCoachingParents(),
+        dbGetStudentLogs(),
+        dbGetDailyStudyLogs(),
+        dbGetMockExamLogs(),
+        dbGetBookReadingLogs()
+      ]);
 
-      const prts = await dbGetCoachingParents();
-      setParentsList(prts);
+      let failedCount = 0;
 
-      const logs = await dbGetStudentLogs();
-      setExerciseLogs(logs);
+      if (stsRes.status === 'fulfilled') setStudentsList(stsRes.value);
+      else { failedCount++; console.error('Coaching students load failed:', stsRes.reason); }
 
-      const dLogs = await dbGetDailyStudyLogs();
-      setDailyLogs(dLogs);
+      if (prtsRes.status === 'fulfilled') setParentsList(prtsRes.value);
+      else { failedCount++; console.error('Coaching parents load failed:', prtsRes.reason); }
 
-      const mLogs = await dbGetMockExamLogs();
-      setMockLogs(mLogs);
+      if (logsRes.status === 'fulfilled') setExerciseLogs(logsRes.value);
+      else { failedCount++; console.error('Exercise logs load failed:', logsRes.reason); }
 
-      const bLogs = await dbGetBookReadingLogs();
-      setBookLogs(bLogs);
+      if (dLogsRes.status === 'fulfilled') setDailyLogs(dLogsRes.value);
+      else { failedCount++; console.error('Daily study logs load failed:', dLogsRes.reason); }
+
+      if (mLogsRes.status === 'fulfilled') setMockLogs(mLogsRes.value);
+      else { failedCount++; console.error('Mock exam logs load failed:', mLogsRes.reason); }
+
+      if (bLogsRes.status === 'fulfilled') setBookLogs(bLogsRes.value);
+      else { failedCount++; console.error('Book reading logs load failed:', bLogsRes.reason); }
+
+      if (failedCount > 0) {
+        setDataLoadError('Bazı veriler sunucudan yüklenemedi. Lütfen internet bağlantınızı kontrol edip "Yenile" butonuna tıklayınız.');
+      }
+      setLastSyncedAt(new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
     } catch (e) {
-      console.error(e);
+      console.error('loadAllData unexpected error:', e);
+      setDataLoadError('Veriler yüklenirken beklenmeyen bir hata oluştu.');
+    } finally {
+      setIsRefreshingData(false);
     }
   };
 
@@ -554,6 +585,38 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
       }
     }
   }, [isOpen]);
+
+  // Live real-time listener for newest daily study logs + auto-refresh when returning to tab on mobile/iPad
+  useEffect(() => {
+    if (!isOpen || userRole === 'none') return;
+
+    const unsubDaily = dbSubscribeToRecentDailyStudyLogs(50, (recentLogs) => {
+      if (recentLogs.length === 0) return;
+      setDailyLogs((prev) => {
+        const byId = new Map<string, DailyStudyLog>();
+        for (const item of prev) byId.set(item.id, item);
+        for (const item of recentLogs) byId.set(item.id, item);
+        const merged = Array.from(byId.values());
+        merged.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        return merged;
+      });
+      setLastSyncedAt(new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
+    });
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        loadAllData();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      unsubDaily();
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [isOpen, userRole]);
 
   // Live real-time subscription for inquiries in Coach View
   useEffect(() => {
@@ -764,34 +827,42 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
   const handleAddDailyLogSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentStudent) return;
+    setDailyErrorMsg('');
     if (!dailyForm.subject || !dailyForm.topic) {
-      alert('Lütfen ders ve konu alanlarını doldurunuz.');
+      setDailyErrorMsg('Lütfen ders ve konu alanlarını doldurunuz.');
       return;
     }
 
-    const newEntry = await dbAddDailyStudyLog({
-      studentUsername: currentStudent.username,
-      studentFullName: currentStudent.fullName,
-      studentClass: currentStudent.studentClass,
-      date: dailyForm.date || new Date().toLocaleDateString('tr-TR'),
-      subject: dailyForm.subject,
-      topic: dailyForm.topic,
-      solvedQuestions: Number(dailyForm.solvedQuestions),
-      correctCount: Number(dailyForm.correctCount),
-      wrongCount: Number(dailyForm.wrongCount),
-      emptyCount: Number(dailyForm.emptyCount),
-      studyDurationMinutes: Number(dailyForm.studyDurationMinutes),
-      notes: dailyForm.notes
-    });
+    try {
+      const newEntry = await dbAddDailyStudyLog({
+        studentUsername: currentStudent.username,
+        studentFullName: currentStudent.fullName,
+        studentClass: currentStudent.studentClass,
+        date: dailyForm.date || new Date().toLocaleDateString('tr-TR'),
+        subject: dailyForm.subject,
+        topic: dailyForm.topic,
+        solvedQuestions: Number(dailyForm.solvedQuestions),
+        correctCount: Number(dailyForm.correctCount),
+        wrongCount: Number(dailyForm.wrongCount),
+        emptyCount: Number(dailyForm.emptyCount),
+        studyDurationMinutes: Number(dailyForm.studyDurationMinutes),
+        notes: dailyForm.notes
+      });
 
-    setDailyLogs(prev => [newEntry, ...prev]);
-    setDailySuccessMsg('✅ Günlük çalışma kaydınız başarıyla eklendi!');
-    setTimeout(() => setDailySuccessMsg(''), 4000);
+      setDailyLogs(prev => {
+        const filtered = prev.filter(item => item.id !== newEntry.id);
+        return [newEntry, ...filtered];
+      });
+      setDailySuccessMsg('✅ Günlük çalışma kaydınız başarıyla eklendi!');
+      setTimeout(() => setDailySuccessMsg(''), 4000);
 
-    setDailyForm(prev => ({
-      ...prev,
-      notes: ''
-    }));
+      setDailyForm(prev => ({
+        ...prev,
+        notes: ''
+      }));
+    } catch (err: any) {
+      setDailyErrorMsg(err?.message || 'Çalışma kaydı kaydedilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyiniz.');
+    }
   };
 
   // Handle Mock Exam Submission
@@ -815,30 +886,35 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
     if (groupKey === 'YKS') scoreMultiplier = 4.8;
     const calculatedScore = mockForm.score > 0 ? mockForm.score : Math.min(500, Math.round(calculatedTotalNet * scoreMultiplier * 10) / 10);
 
-    const newExam = await dbAddMockExamLog({
-      studentUsername: currentStudent.username,
-      studentFullName: currentStudent.fullName,
-      studentClass: currentStudent.studentClass,
-      examName: mockForm.examName,
-      date: mockForm.date || new Date().toLocaleDateString('tr-TR'),
-      groupType: groupKey,
-      subjectNets: mockForm.subjectNets,
-      totalNet: Math.round(calculatedTotalNet * 100) / 100,
-      score: calculatedScore,
-      notes: mockForm.notes
-    });
+    try {
+      const newExam = await dbAddMockExamLog({
+        studentUsername: currentStudent.username,
+        studentFullName: currentStudent.fullName,
+        studentClass: currentStudent.studentClass,
+        examName: mockForm.examName,
+        date: mockForm.date || new Date().toLocaleDateString('tr-TR'),
+        groupType: groupKey,
+        subjectNets: mockForm.subjectNets,
+        totalNet: Math.round(calculatedTotalNet * 100) / 100,
+        score: calculatedScore,
+        notes: mockForm.notes
+      });
 
-    setMockLogs(prev => [newExam, ...prev]);
-    setMockSuccessMsg('🎉 Deneme sınavı sonuçlarınız başarıyla kaydedildi!');
-    setTimeout(() => setMockSuccessMsg(''), 4000);
+      setMockErrorMsg('');
+      setMockLogs(prev => [newExam, ...prev]);
+      setMockSuccessMsg('🎉 Deneme sınavı sonuçlarınız başarıyla kaydedildi!');
+      setTimeout(() => setMockSuccessMsg(''), 4000);
 
-    setMockForm({
-      examName: '',
-      date: new Date().toLocaleDateString('tr-TR'),
-      subjectNets: {},
-      score: 0,
-      notes: ''
-    });
+      setMockForm({
+        examName: '',
+        date: new Date().toLocaleDateString('tr-TR'),
+        subjectNets: {},
+        score: 0,
+        notes: ''
+      });
+    } catch (err: any) {
+      setMockErrorMsg(err?.message || 'Deneme sınavı sonucu kaydedilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyiniz.');
+    }
   };
 
   // Toggle topic progress checkbox
@@ -962,6 +1038,18 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {userRole !== 'none' && (
+              <button
+                onClick={() => loadAllData()}
+                disabled={isRefreshingData}
+                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-[#C5A059]/40 text-[#C5A059] hover:text-amber-300 text-xs font-bold rounded transition-colors cursor-pointer disabled:opacity-60"
+                title={lastSyncedAt ? `Verileri Yenile (Son: ${lastSyncedAt})` : 'Verileri Yenile'}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingData ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{isRefreshingData ? 'Yenileniyor...' : 'Yenile'}</span>
+              </button>
+            )}
+
             {userRole !== 'none' && (
               <button
                 onClick={() => {
@@ -1513,6 +1601,12 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
                         />
                       </div>
 
+                      {dailyErrorMsg && (
+                        <div className="md:col-span-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold rounded-lg">
+                          {dailyErrorMsg}
+                        </div>
+                      )}
+
                       <div className="md:col-span-4 flex justify-end">
                         <button
                           type="submit"
@@ -1526,52 +1620,59 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
                   </div>
 
                   {/* Daily Study Log History Table */}
-                  <div className="bg-white p-6 rounded-2xl shadow-md border border-stone-200">
-                    <h4 className="font-serif font-bold text-lg text-slate-900 mb-4 flex items-center justify-between">
-                      <span>Geçmiş Çalışma Kayıtlarım</span>
-                      <span className="text-xs text-slate-500 font-sans font-normal">
-                        Toplam {dailyLogs.filter(l => l.studentUsername === currentStudent.username).length} Kayıt
-                      </span>
-                    </h4>
+                  {(() => {
+                    const myDailyLogs = dailyLogs.filter(
+                      l => normalizeUsername(l.studentUsername) === normalizeUsername(currentStudent.username)
+                    );
+                    return (
+                      <div className="bg-white p-6 rounded-2xl shadow-md border border-stone-200">
+                        <h4 className="font-serif font-bold text-lg text-slate-900 mb-4 flex items-center justify-between gap-2">
+                          <span>Geçmiş Çalışma Kayıtlarım</span>
+                          <span className="text-xs text-slate-500 font-sans font-normal">
+                            Toplam {myDailyLogs.length} Kayıt
+                          </span>
+                        </h4>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-stone-100 text-slate-700 uppercase font-bold border-b border-stone-200">
-                          <tr>
-                            <th className="p-3">Tarih</th>
-                            <th className="p-3">Ders</th>
-                            <th className="p-3">Konu</th>
-                            <th className="p-3">Soru Sayısı</th>
-                            <th className="p-3">D / Y / B</th>
-                            <th className="p-3">Süre</th>
-                            <th className="p-3">Notlar</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-stone-200">
-                          {dailyLogs.filter(l => l.studentUsername === currentStudent.username).map((log) => (
-                            <tr key={log.id} className="hover:bg-stone-50">
-                              <td className="p-3 font-bold text-slate-900">{log.date}</td>
-                              <td className="p-3 font-bold text-[#C5A059]">{log.subject}</td>
-                              <td className="p-3 text-slate-800">{log.topic}</td>
-                              <td className="p-3 font-extrabold text-slate-900">{log.solvedQuestions} Soru</td>
-                              <td className="p-3 font-mono text-slate-700">
-                                <span className="text-emerald-600 font-bold">{log.correctCount ?? '-'}D</span> / <span className="text-rose-600 font-bold">{log.wrongCount ?? '-'}Y</span>
-                              </td>
-                              <td className="p-3 text-slate-700">{log.studyDurationMinutes} dk</td>
-                              <td className="p-3 text-slate-500 max-w-xs truncate">{log.notes || '-'}</td>
-                            </tr>
-                          ))}
-                          {dailyLogs.filter(l => l.studentUsername === currentStudent.username).length === 0 && (
-                            <tr>
-                              <td colSpan={7} className="p-8 text-center text-slate-400">
-                                Henüz günlük çalışma kaydınız bulunmamaktadır. Yukarıdaki formu kullanarak ilk çalışma kaydınızı ekleyebilirsiniz.
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-stone-100 text-slate-700 uppercase font-bold border-b border-stone-200">
+                              <tr>
+                                <th className="p-3">Tarih</th>
+                                <th className="p-3">Ders</th>
+                                <th className="p-3">Konu</th>
+                                <th className="p-3">Soru Sayısı</th>
+                                <th className="p-3">D / Y / B</th>
+                                <th className="p-3">Süre</th>
+                                <th className="p-3">Notlar</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-stone-200">
+                              {myDailyLogs.slice(0, 100).map((log) => (
+                                <tr key={log.id} className="hover:bg-stone-50">
+                                  <td className="p-3 font-bold text-slate-900 whitespace-nowrap">{log.date}</td>
+                                  <td className="p-3 font-bold text-[#C5A059]">{log.subject}</td>
+                                  <td className="p-3 text-slate-800">{log.topic}</td>
+                                  <td className="p-3 font-extrabold text-slate-900 whitespace-nowrap">{log.solvedQuestions} Soru</td>
+                                  <td className="p-3 font-mono text-slate-700 whitespace-nowrap">
+                                    <span className="text-emerald-600 font-bold">{log.correctCount ?? '-'}D</span> / <span className="text-rose-600 font-bold">{log.wrongCount ?? '-'}Y</span>
+                                  </td>
+                                  <td className="p-3 text-slate-700 whitespace-nowrap">{log.studyDurationMinutes} dk</td>
+                                  <td className="p-3 text-slate-500 max-w-xs truncate">{log.notes || '-'}</td>
+                                </tr>
+                              ))}
+                              {myDailyLogs.length === 0 && (
+                                <tr>
+                                  <td colSpan={7} className="p-8 text-center text-slate-400">
+                                    Henüz günlük çalışma kaydınız bulunmamaktadır. Yukarıdaki formu kullanarak ilk çalışma kaydınızı ekleyebilirsiniz.
+                                  </td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                 </div>
               )}
@@ -1619,6 +1720,11 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
                     {mockSuccessMsg && (
                       <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-lg">
                         {mockSuccessMsg}
+                      </div>
+                    )}
+                    {mockErrorMsg && (
+                      <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold rounded-lg">
+                        {mockErrorMsg}
                       </div>
                     )}
 
@@ -1730,60 +1836,67 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
                   </div>
 
                   {/* Past Mock Exams Table */}
-                  <div className="bg-white p-6 rounded-2xl shadow-md border border-stone-200">
-                    <h4 className="font-serif font-bold text-lg text-slate-900 mb-4 flex items-center justify-between">
-                      <span>Geçmiş Deneme Sınavı Sonuçlarım</span>
-                      <span className="text-xs text-slate-500 font-normal font-sans">
-                        Toplam {mockLogs.filter(m => m.studentUsername === currentStudent.username).length} Deneme
-                      </span>
-                    </h4>
+                  {(() => {
+                    const myMockLogs = mockLogs.filter(
+                      m => normalizeUsername(m.studentUsername) === normalizeUsername(currentStudent.username)
+                    );
+                    return (
+                      <div className="bg-white p-6 rounded-2xl shadow-md border border-stone-200">
+                        <h4 className="font-serif font-bold text-lg text-slate-900 mb-4 flex items-center justify-between">
+                          <span>Geçmiş Deneme Sınavı Sonuçlarım</span>
+                          <span className="text-xs text-slate-500 font-normal font-sans">
+                            Toplam {myMockLogs.length} Deneme
+                          </span>
+                        </h4>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-stone-100 text-slate-700 uppercase font-bold border-b border-stone-200">
-                          <tr>
-                            <th className="p-3">Tarih</th>
-                            <th className="p-3">Deneme Sınavı</th>
-                            <th className="p-3">Ders Netleri</th>
-                            <th className="p-3">Toplam Net</th>
-                            <th className="p-3">Puan</th>
-                            <th className="p-3">Notlar</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-stone-200">
-                          {mockLogs.filter(m => m.studentUsername === currentStudent.username).map((m) => (
-                            <tr key={m.id} className="hover:bg-stone-50">
-                              <td className="p-3 font-bold text-slate-900">{m.date}</td>
-                              <td className="p-3 font-bold text-[#C5A059]">{m.examName}</td>
-                              <td className="p-3">
-                                <div className="flex flex-wrap gap-1">
-                                  {Object.entries(m.subjectNets || {}).map(([sub, net]) => (
-                                    <span key={sub} className="bg-stone-100 border border-stone-300 text-slate-800 text-[10px] px-1.5 py-0.5 rounded">
-                                      {sub}: <strong>{net}</strong>
-                                    </span>
-                                  ))}
-                                </div>
-                              </td>
-                              <td className="p-3 font-black text-emerald-700 text-sm">
-                                {m.totalNet} Net
-                              </td>
-                              <td className="p-3 font-extrabold text-slate-900">
-                                {m.score} Puan
-                              </td>
-                              <td className="p-3 text-slate-500 max-w-xs truncate">{m.notes || '-'}</td>
-                            </tr>
-                          ))}
-                          {mockLogs.filter(m => m.studentUsername === currentStudent.username).length === 0 && (
-                            <tr>
-                              <td colSpan={6} className="p-8 text-center text-slate-400">
-                                Henüz deneme sınavı sonucunuz bulunmamaktadır.
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-stone-100 text-slate-700 uppercase font-bold border-b border-stone-200">
+                              <tr>
+                                <th className="p-3">Tarih</th>
+                                <th className="p-3">Deneme Sınavı</th>
+                                <th className="p-3">Ders Netleri</th>
+                                <th className="p-3">Toplam Net</th>
+                                <th className="p-3">Puan</th>
+                                <th className="p-3">Notlar</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-stone-200">
+                              {myMockLogs.map((m) => (
+                                <tr key={m.id} className="hover:bg-stone-50">
+                                  <td className="p-3 font-bold text-slate-900">{m.date}</td>
+                                  <td className="p-3 font-bold text-[#C5A059]">{m.examName}</td>
+                                  <td className="p-3">
+                                    <div className="flex flex-wrap gap-1">
+                                      {Object.entries(m.subjectNets || {}).map(([sub, net]) => (
+                                        <span key={sub} className="bg-stone-100 border border-stone-300 text-slate-800 text-[10px] px-1.5 py-0.5 rounded">
+                                          {sub}: <strong>{net}</strong>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </td>
+                                  <td className="p-3 font-black text-emerald-700 text-sm">
+                                    {m.totalNet} Net
+                                  </td>
+                                  <td className="p-3 font-extrabold text-slate-900">
+                                    {m.score} Puan
+                                  </td>
+                                  <td className="p-3 text-slate-500 max-w-xs truncate">{m.notes || '-'}</td>
+                                </tr>
+                              ))}
+                              {myMockLogs.length === 0 && (
+                                <tr>
+                                  <td colSpan={6} className="p-8 text-center text-slate-400">
+                                    Henüz deneme sınavı sonucunuz bulunmamaktadır.
+                                  </td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                 </div>
               )}
@@ -1867,6 +1980,18 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
           {/* ========================================================================= */}
           {userRole === 'coach' && (
             <div className="space-y-6">
+
+              {dataLoadError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold rounded-xl flex items-center justify-between gap-2">
+                  <span>{dataLoadError}</span>
+                  <button
+                    onClick={() => loadAllData()}
+                    className="px-3 py-1 bg-rose-600 text-white rounded-lg text-[11px] font-bold cursor-pointer shrink-0"
+                  >
+                    Tekrar Dene
+                  </button>
+                </div>
+              )}
               
               {/* Coach Summary Cards Header */}
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
@@ -2997,61 +3122,136 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
               )}
 
               {/* COACH TAB 3: GÜNLÜK ÇALIŞMA RAPORLARI */}
-              {coachActiveTab === 'gunluk_rapor' && (
-                <div className="bg-white p-6 rounded-2xl shadow-md border border-stone-200 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h4 className="font-serif font-bold text-lg text-slate-900">
-                      Öğrencilerin Günlük Çalışma Raporları
-                    </h4>
+              {coachActiveTab === 'gunluk_rapor' && (() => {
+                // Include all registered students PLUS any extra usernames found in historical logs
+                const studentOptionMap = new Map<string, string>();
+                studentsList.forEach(st => {
+                  const key = normalizeUsername(st.username);
+                  if (key) studentOptionMap.set(key, `${st.fullName} (${st.username})`);
+                });
+                dailyLogs.forEach(log => {
+                  const key = normalizeUsername(log.studentUsername);
+                  if (key && !studentOptionMap.has(key)) {
+                    studentOptionMap.set(key, `${log.studentFullName || log.studentUsername} (${log.studentUsername})`);
+                  }
+                });
+                const studentOptions = Array.from(studentOptionMap.entries());
 
-                    <div className="flex items-center gap-2">
-                      <Filter className="w-4 h-4 text-slate-400" />
-                      <select
-                        value={selectedStudentFilter}
-                        onChange={(e) => setSelectedStudentFilter(e.target.value)}
-                        className="p-2 bg-stone-50 border border-stone-300 rounded text-xs font-bold text-slate-800"
-                      >
-                        <option value="all">Tüm Öğrenciler</option>
-                        {studentsList.map((st) => (
-                          <option key={st.username} value={st.username}>
-                            {st.fullName} ({st.username})
-                          </option>
-                        ))}
-                      </select>
+                const q = dailyLogsSearch.trim().toLowerCase();
+                const filteredDailyLogs = dailyLogs.filter(l => {
+                  const matchStudent = selectedStudentFilter === 'all' || normalizeUsername(l.studentUsername) === normalizeUsername(selectedStudentFilter);
+                  if (!matchStudent) return false;
+                  if (!q) return true;
+                  return (
+                    (l.studentFullName || '').toLowerCase().includes(q) ||
+                    (l.studentUsername || '').toLowerCase().includes(q) ||
+                    (l.subject || '').toLowerCase().includes(q) ||
+                    (l.topic || '').toLowerCase().includes(q) ||
+                    (l.date || '').toLowerCase().includes(q) ||
+                    (l.notes || '').toLowerCase().includes(q)
+                  );
+                });
+
+                const visibleDailyLogs = filteredDailyLogs.slice(0, dailyLogsVisibleCount);
+                const hasMore = filteredDailyLogs.length > visibleDailyLogs.length;
+
+                return (
+                  <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-md border border-stone-200 space-y-4">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div>
+                        <h4 className="font-serif font-bold text-lg text-slate-900 flex flex-wrap items-center gap-2">
+                          <span>Öğrencilerin Günlük Çalışma Raporları</span>
+                          <span className="text-[11px] font-sans font-bold bg-amber-100 text-amber-900 border border-amber-200 px-2 py-0.5 rounded-full">
+                            {filteredDailyLogs.length} Kayıt
+                          </span>
+                        </h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Gösterilen: {visibleDailyLogs.length} / {filteredDailyLogs.length} kayıt
+                          {lastSyncedAt ? ` · Son güncelleme: ${lastSyncedAt}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative flex-1 sm:flex-initial min-w-[180px]">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={dailyLogsSearch}
+                            onChange={(e) => {
+                              setDailyLogsSearch(e.target.value);
+                              setDailyLogsVisibleCount(50);
+                            }}
+                            placeholder="Öğrenci, ders, konu, tarih..."
+                            className="w-full pl-8 pr-2.5 py-2 bg-stone-50 border border-stone-300 rounded text-xs text-slate-800"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <Filter className="w-4 h-4 text-slate-400 shrink-0" />
+                          <select
+                            value={selectedStudentFilter}
+                            onChange={(e) => {
+                              setSelectedStudentFilter(e.target.value);
+                              setDailyLogsVisibleCount(50);
+                            }}
+                            className="p-2 bg-stone-50 border border-stone-300 rounded text-xs font-bold text-slate-800"
+                          >
+                            <option value="all">Tüm Öğrenciler ({dailyLogs.length})</option>
+                            {studentOptions.map(([key, label]) => (
+                              <option key={key} value={key}>
+                                {label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <button
+                          onClick={() => loadAllData()}
+                          disabled={isRefreshingData}
+                          className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-[#C5A059] text-xs font-bold rounded transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingData ? 'animate-spin' : ''}`} />
+                          <span>Yenile</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-stone-100 text-slate-700 uppercase font-bold border-b border-stone-200">
-                        <tr>
-                          <th className="p-3">Tarih</th>
-                          <th className="p-3">Öğrenci</th>
-                          <th className="p-3">Ders</th>
-                          <th className="p-3">Konu</th>
-                          <th className="p-3">Soru Sayısı</th>
-                          <th className="p-3">Doğru / Yanlış</th>
-                          <th className="p-3">Süre</th>
-                          <th className="p-3">Notlar</th>
-                          <th className="p-3 text-right">İşlem</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-stone-200">
-                        {dailyLogs
-                          .filter(l => selectedStudentFilter === 'all' || l.studentUsername.toLowerCase() === selectedStudentFilter.toLowerCase())
-                          .map((log) => (
-                            <tr key={log.id} className="hover:bg-stone-50">
-                              <td className="p-3 font-bold text-slate-900">{log.date}</td>
-                              <td className="p-3 font-bold text-[#C5A059]">{log.studentFullName || log.studentUsername}</td>
-                              <td className="p-3 font-bold text-slate-800">{log.subject}</td>
-                              <td className="p-3 text-slate-700">{log.topic}</td>
-                              <td className="p-3 font-extrabold text-slate-900">{log.solvedQuestions} Soru</td>
-                              <td className="p-3 font-mono">
-                                <span className="text-emerald-600 font-bold">{log.correctCount ?? '-'}D</span> / <span className="text-rose-600 font-bold">{log.wrongCount ?? '-'}Y</span>
-                              </td>
-                              <td className="p-3 text-slate-700">{log.studyDurationMinutes} dk</td>
-                              <td className="p-3 text-slate-500 max-w-xs truncate">{log.notes || '-'}</td>
-                              <td className="p-3 text-right">
+                    {isRefreshingData && dailyLogs.length === 0 ? (
+                      <div className="p-10 text-center text-slate-500 text-sm font-medium flex flex-col items-center gap-2">
+                        <RefreshCw className="w-6 h-6 animate-spin text-[#C5A059]" />
+                        <span>Çalışma kayıtları yükleniyor...</span>
+                      </div>
+                    ) : filteredDailyLogs.length === 0 ? (
+                      <div className="p-10 text-center text-slate-400 text-sm bg-stone-50 rounded-xl border border-stone-200">
+                        Seçili filtreye uygun günlük çalışma kaydı bulunamadı.
+                      </div>
+                    ) : (
+                      <>
+                        {/* Mobile Card List */}
+                        <div className="md:hidden space-y-2.5">
+                          {visibleDailyLogs.map((log) => (
+                            <div key={log.id} className="p-3.5 bg-stone-50 rounded-xl border border-stone-200 space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-[#C5A059] truncate">
+                                    {log.studentFullName || log.studentUsername}
+                                  </div>
+                                  <div className="text-sm font-bold text-slate-900">
+                                    {log.subject} <span className="font-normal text-slate-600">— {log.topic}</span>
+                                  </div>
+                                </div>
+                                <span className="text-[11px] font-bold text-slate-600 bg-white border border-stone-200 px-2 py-0.5 rounded shrink-0">
+                                  {log.date}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-stone-200/80">
+                                <div className="flex items-center gap-3">
+                                  <span className="font-extrabold text-slate-900">{log.solvedQuestions} Soru</span>
+                                  <span className="font-mono">
+                                    <span className="text-emerald-600 font-bold">{log.correctCount ?? '-'}D</span> / <span className="text-rose-600 font-bold">{log.wrongCount ?? '-'}Y</span>
+                                  </span>
+                                  <span className="text-slate-700 font-medium">{log.studyDurationMinutes} dk</span>
+                                </div>
                                 <button
                                   onClick={() => handleDeleteDailyLogClick(log.id)}
                                   className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded transition-colors cursor-pointer"
@@ -3059,14 +3259,81 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>
-                              </td>
-                            </tr>
+                              </div>
+                              {log.notes && (
+                                <p className="text-[11px] text-slate-600 bg-white p-2 rounded border border-stone-200">
+                                  {log.notes}
+                                </p>
+                              )}
+                            </div>
                           ))}
-                      </tbody>
-                    </table>
+                        </div>
+
+                        {/* Desktop / Tablet Table */}
+                        <div className="hidden md:block overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-stone-100 text-slate-700 uppercase font-bold border-b border-stone-200">
+                              <tr>
+                                <th className="p-3">Tarih</th>
+                                <th className="p-3">Öğrenci</th>
+                                <th className="p-3">Ders</th>
+                                <th className="p-3">Konu</th>
+                                <th className="p-3">Soru Sayısı</th>
+                                <th className="p-3">Doğru / Yanlış</th>
+                                <th className="p-3">Süre</th>
+                                <th className="p-3">Notlar</th>
+                                <th className="p-3 text-right">İşlem</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-stone-200">
+                              {visibleDailyLogs.map((log) => (
+                                <tr key={log.id} className="hover:bg-stone-50">
+                                  <td className="p-3 font-bold text-slate-900 whitespace-nowrap">{log.date}</td>
+                                  <td className="p-3 font-bold text-[#C5A059] whitespace-nowrap">{log.studentFullName || log.studentUsername}</td>
+                                  <td className="p-3 font-bold text-slate-800">{log.subject}</td>
+                                  <td className="p-3 text-slate-700">{log.topic}</td>
+                                  <td className="p-3 font-extrabold text-slate-900 whitespace-nowrap">{log.solvedQuestions} Soru</td>
+                                  <td className="p-3 font-mono whitespace-nowrap">
+                                    <span className="text-emerald-600 font-bold">{log.correctCount ?? '-'}D</span> / <span className="text-rose-600 font-bold">{log.wrongCount ?? '-'}Y</span>
+                                  </td>
+                                  <td className="p-3 text-slate-700 whitespace-nowrap">{log.studyDurationMinutes} dk</td>
+                                  <td className="p-3 text-slate-500 max-w-xs truncate">{log.notes || '-'}</td>
+                                  <td className="p-3 text-right">
+                                    <button
+                                      onClick={() => handleDeleteDailyLogClick(log.id)}
+                                      className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded transition-colors cursor-pointer"
+                                      title="Kaydı Sil"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {hasMore && (
+                          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                            <button
+                              onClick={() => setDailyLogsVisibleCount(prev => prev + 50)}
+                              className="px-4 py-2 bg-stone-100 hover:bg-stone-200 border border-stone-300 text-slate-800 text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                            >
+                              50 Kayıt Daha Göster ({filteredDailyLogs.length - visibleDailyLogs.length} kayıt kaldı)
+                            </button>
+                            <button
+                              onClick={() => setDailyLogsVisibleCount(filteredDailyLogs.length)}
+                              className="px-4 py-2 bg-white hover:bg-stone-50 border border-stone-300 text-slate-600 text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                            >
+                              Tümünü Göster
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* COACH TAB 4: DENEME SINAVI RAPORLARI */}
               {coachActiveTab === 'deneme_rapor' && (
@@ -3153,10 +3420,10 @@ export default function CoachingPanel({ isOpen, onClose }: CoachingPanelProps) {
       {isPdfModalOpen && selectedStudentForPdf && (
         <StudentReportPdfModal
           student={selectedStudentForPdf}
-          parent={parentsList.find(p => p.studentUsername.toLowerCase() === selectedStudentForPdf.username.toLowerCase()) || null}
-          dailyLogs={dailyLogs.filter(d => d.studentUsername.toLowerCase() === selectedStudentForPdf.username.toLowerCase())}
-          mockLogs={mockLogs.filter(m => m.studentUsername.toLowerCase() === selectedStudentForPdf.username.toLowerCase())}
-          bookLogs={bookLogs.filter(b => b.studentUsername.toLowerCase() === selectedStudentForPdf.username.toLowerCase())}
+          parent={parentsList.find(p => normalizeUsername(p.linkedStudentUsername) === normalizeUsername(selectedStudentForPdf.username)) || null}
+          dailyLogs={dailyLogs.filter(d => normalizeUsername(d.studentUsername) === normalizeUsername(selectedStudentForPdf.username))}
+          mockLogs={mockLogs.filter(m => normalizeUsername(m.studentUsername) === normalizeUsername(selectedStudentForPdf.username))}
+          bookLogs={bookLogs.filter(b => normalizeUsername(b.studentUsername) === normalizeUsername(selectedStudentForPdf.username))}
           isOpen={isPdfModalOpen}
           onClose={() => {
             setIsPdfModalOpen(false);
